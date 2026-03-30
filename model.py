@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import random
 import shutil
 import numpy as np
@@ -15,6 +16,8 @@ from tensorflow.keras.optimizers import Adam
 from sklearn.metrics import confusion_matrix, classification_report
 from sklearn.metrics import precision_score, recall_score, f1_score
 from sklearn.utils.class_weight import compute_class_weight
+from tensorflow.keras.callbacks import EarlyStopping, ModelCheckpoint
+import pandas as pd
 from data_generators import create_data_generators
 
 dataset_path = "C:\\Desktop\\minor project\\dataset"
@@ -89,10 +92,10 @@ class_names = sorted([d for d in os.listdir(dataset_path)
                       if os.path.isdir(os.path.join(dataset_path, d)) and d not in ignore_folders])
 
 # Clean raw dataset before splitting
-# clean_dataset(
-#     source_dir=source_dir,
-#     classes=class_names
-# )
+clean_dataset(
+    source_dir=source_dir,
+    classes=class_names
+)
 
 # BLUR + DUPLICATE IMAGE CLEANING
 import imagehash
@@ -162,14 +165,18 @@ def clean_blur_and_duplicates(source_dir, classes):
     print(f"Blurred removed      : {blurred}")
     print(f"Duplicates removed   : {duplicate}")
 
-# clean_blur_and_duplicates(
-#     source_dir=source_dir,
-#     classes=class_names
-# )
+clean_blur_and_duplicates(
+    source_dir=source_dir,
+    classes=class_names
+)
 
-# Store graphs one level up from dataset directory
+# Create a unique directory for this training run
 base_project_dir = os.path.dirname(dataset_path)
-graph_dir = os.path.join(base_project_dir, "graphs")
+run_id = time.strftime("%Y%m%d_%H%M%S")
+run_dir = os.path.join(base_project_dir, f"run_{run_id}")
+os.makedirs(run_dir, exist_ok=True)
+
+graph_dir = os.path.join(run_dir, "graphs")
 os.makedirs(graph_dir, exist_ok=True)
 
 classes = class_names
@@ -263,7 +270,7 @@ def split_dataset_if_needed(source_dir, target_dir, classes, train_split, val_sp
         
     print("Splitting completed.")
 
-# split_dataset_if_needed(source_dir, target_dir, classes, train_split, val_split)
+split_dataset_if_needed(source_dir, target_dir, classes, train_split, val_split)
 
 #dataset distribution
 train_path = os.path.join(target_dir, "train")
@@ -309,7 +316,7 @@ model = Sequential([
     GlobalAveragePooling2D(),
     BatchNormalization(),
     Dense(128, activation='relu'),
-    Dropout(0.5),
+    Dropout(0.2),
     Dense(num_classes, activation='softmax')
 ])
 
@@ -340,77 +347,137 @@ print("\nComputed Class Weights:")
 print(class_weights_dict)
 
 #Model Training
-epochs = 10
+epochs = 5
 history = model.fit(
     train_generator,
     validation_data=val_generator,
     epochs=epochs,
     class_weight=class_weights_dict
 )
-model.save("model_baseline.h5")
+model.save(os.path.join(run_dir, "model_baseline.h5"))
 
-#Training vs Validation Loss
-plt.figure()
-plt.plot(history.history['loss'], label='Training Loss')
-plt.plot(history.history['val_loss'], label='Validation Loss')
-plt.xlabel('Epochs')
-plt.ylabel('Loss')
-plt.title('Training vs Validation Loss')
-plt.legend()
-plt.savefig(os.path.join(graph_dir, "loss_curve.png"))
-plt.show()
+# --- FINE-TUNING PHASE ---
 
-#Training vs Validation Accuracy
+# 1. Fine-Tuning Setup: Unfreeze the top 50 layers
+base_model.trainable = True
+
+for layer in base_model.layers[:-50]:
+    layer.trainable = False
+
+for layer in base_model.layers[-50:]:
+    layer.trainable = True
+
+# 2. Recompile Model with a very low learning rate
+model.compile(
+    optimizer=Adam(learning_rate=1e-5),
+    loss='categorical_crossentropy',
+    metrics=['accuracy']
+)
+
+# 3. Add Callbacks
+early_stop = EarlyStopping(
+    monitor='val_loss',
+    patience=3,
+    restore_best_weights=True
+)
+
+checkpoint = ModelCheckpoint(
+    filepath=os.path.join(run_dir, 'best_model.h5'),
+    monitor='val_accuracy',
+    save_best_only=True
+)
+
+# 4. Fine-Tuning Training Phase
+print("\nStarting Fine-Tuning Phase...")
+history_fine = model.fit(
+    train_generator,
+    validation_data=val_generator,
+    epochs=5,
+    callbacks=[early_stop, checkpoint],
+    class_weight=class_weights_dict 
+)
+
+with open(os.path.join(run_dir, "history_fine.json"), "w") as f:
+    json.dump(history_fine.history, f)
+
+# 5. Load the best saved model after training
+model = tf.keras.models.load_model(os.path.join(run_dir, 'best_model.h5'))
+# -------------------------
+
+# -----------------------------
+# 14. ORGANIZE OUTPUT
+# -----------------------------
+report_dir = os.path.join(run_dir, "report_outputs")
+report_graphs_dir = os.path.join(report_dir, "graphs")
+report_tables_dir = os.path.join(report_dir, "tables")
+sample_outputs_dir = os.path.join(report_dir, "sample_outputs")
+
+os.makedirs(report_graphs_dir, exist_ok=True)
+os.makedirs(report_tables_dir, exist_ok=True)
+os.makedirs(sample_outputs_dir, exist_ok=True)
+
+# -----------------------------
+# 1. SAVE TRAINING HISTORY
+# -----------------------------
+with open(os.path.join(report_dir, "history_base.json"), "w") as f:
+    json.dump(history.history, f)
+
+with open(os.path.join(report_dir, "history_fine.json"), "w") as f:
+    json.dump(history_fine.history, f)
+
+# -----------------------------
+# 2. COMBINED TRAINING GRAPHS
+# -----------------------------
+acc = history.history['accuracy'] + history_fine.history['accuracy']
+val_acc = history.history['val_accuracy'] + history_fine.history['val_accuracy']
+loss = history.history['loss'] + history_fine.history['loss']
+val_loss = history.history['val_loss'] + history_fine.history['val_loss']
+initial_epochs = len(history.history['accuracy'])
+
+# Combined Accuracy
 plt.figure()
-plt.plot(history.history['accuracy'], label='Training Accuracy')
-plt.plot(history.history['val_accuracy'], label='Validation Accuracy')
+plt.plot(acc, label='Training Accuracy')
+plt.plot(val_acc, label='Validation Accuracy')
+plt.axvline(x=initial_epochs-1, color='gray', linestyle='--', label='Start Fine-Tuning')
 plt.xlabel('Epochs')
 plt.ylabel('Accuracy')
-plt.title('Training vs Validation Accuracy')
+plt.title('Training + Fine-Tuning Accuracy')
 plt.legend()
-plt.savefig(os.path.join(graph_dir, "accuracy_curve.png"))
-plt.show()
+plt.savefig(os.path.join(report_graphs_dir, "combined_accuracy.png"))
+plt.close()
 
-#Model Evaluation
+# Combined Loss
+plt.figure()
+plt.plot(loss, label='Training Loss')
+plt.plot(val_loss, label='Validation Loss')
+plt.axvline(x=initial_epochs-1, color='gray', linestyle='--', label='Start Fine-Tuning')
+plt.xlabel('Epochs')
+plt.ylabel('Loss')
+plt.title('Training + Fine-Tuning Loss')
+plt.legend()
+plt.savefig(os.path.join(report_graphs_dir, "combined_loss.png"))
+plt.close()
+
+# -----------------------------
+# 6. TABLE I & II (ACCURACY & LOSS TABLES)
+# -----------------------------
+epochs_list = list(range(1, len(acc) + 1))
+acc_df = pd.DataFrame({'Epoch': epochs_list, 'Train Accuracy': acc, 'Validation Accuracy': val_acc})
+loss_df = pd.DataFrame({'Epoch': epochs_list, 'Train Loss': loss, 'Validation Loss': val_loss})
+acc_df.to_csv(os.path.join(report_tables_dir, "training_accuracy_table.csv"), index=False)
+loss_df.to_csv(os.path.join(report_tables_dir, "training_loss_table.csv"), index=False)
+
+# -----------------------------
+# MODEL EVALUATION PREPARATION
+# -----------------------------
 test_loss, test_accuracy = model.evaluate(test_generator)
-print(f"\nTest Accuracy: {test_accuracy * 100:.2f}%")
-print(f"Test Loss    : {test_loss:.4f}")
-
-#confusion matrix and classification report
 y_true = test_generator.classes
 y_pred_prob = model.predict(test_generator)
 y_pred = np.argmax(y_pred_prob, axis=1)
 
-cm = confusion_matrix(y_true, y_pred)
-print("\nConfusion Matrix:")
-print(cm)
-
-print("\nClassification Report:")
-print(classification_report(y_true, y_pred, target_names=classes))
-
-#Confusion Matrix Visualization
-plt.figure(figsize=(5, 4))
-plt.imshow(cm)
-plt.title("Confusion Matrix")
-plt.colorbar()
-
-tick_marks = np.arange(len(classes))
-plt.xticks(tick_marks, classes)
-plt.yticks(tick_marks, classes)
-
-# Add values inside matrix
-for i in range(cm.shape[0]):
-    for j in range(cm.shape[1]):
-        plt.text(j, i, cm[i, j],
-                    ha="center", va="center", fontsize=12)
-
-plt.xlabel("Predicted Label")
-plt.ylabel("True Label")
-plt.tight_layout()
-plt.savefig(os.path.join(graph_dir, "confusion_matrix.png"))
-plt.show()
-
-#Precision, Recall, F1-score Bar Chart
+# -----------------------------
+# 3. PRECISION / RECALL / F1 GRAPH
+# -----------------------------
 precision = precision_score(y_true, y_pred, average='weighted')
 recall = recall_score(y_true, y_pred, average='weighted')
 f1 = f1_score(y_true, y_pred, average='weighted')
@@ -423,63 +490,276 @@ plt.bar(metrics, values)
 plt.ylim(0, 1)
 plt.ylabel("Score")
 plt.title("Precision, Recall and F1-Score")
-
-# Show values on bars
 for i, v in enumerate(values):
     plt.text(i, v + 0.02, f"{v:.2f}", ha='center', fontsize=11)
+plt.tight_layout()
+plt.savefig(os.path.join(report_graphs_dir, "precision_recall_f1.png"))
+plt.close()
+
+# -----------------------------
+# 4. FULL CONFUSION MATRIX
+# -----------------------------
+cm = confusion_matrix(y_true, y_pred)
+cm_normalized = cm.astype('float') / cm.sum(axis=1)[:, np.newaxis]
+
+plt.figure(figsize=(14, 12))
+plt.imshow(cm_normalized, cmap='Blues')
+plt.title("Normalized Confusion Matrix (All Classes)")
+plt.colorbar()
+
+# Reduce labels automatically
+n = max(1, len(classes)//15)
+tick_marks = np.arange(len(classes))
+
+plt.xticks(tick_marks[::n], classes[::n], rotation=45, ha='right', fontsize=8)
+plt.yticks(tick_marks[::n], classes[::n], fontsize=8)
+
+plt.ylabel("True Label")
+plt.xlabel("Predicted Label")
 
 plt.tight_layout()
-plt.savefig(os.path.join(graph_dir, "precision_recall_f1.png"))
-plt.show()
+plt.savefig(os.path.join(report_graphs_dir, "confusion_matrix_full.png"))
+plt.close()
 
-#UAV Confidence-Based Decision 
-threshold = 0.8
+# -----------------------------
+# 4.1 TOP-10 CONFUSION MATRIX
+# -----------------------------
+class_counts = np.bincount(y_true)
+top_classes_idx = np.argsort(class_counts)[-10:]
 
-def uav_decision(image_path):
-    img = load_img(image_path, target_size=img_size)
-    img_array = img_to_array(img)
-    img_array = img_array / 255.0
+cm_top = cm[np.ix_(top_classes_idx, top_classes_idx)]
+classes_top = [classes[i] for i in top_classes_idx]
+
+# IMPORTANT FIX: Re-use the global normalization values so percentages stay globally accurate
+cm_top_norm = cm_normalized[np.ix_(top_classes_idx, top_classes_idx)]
+
+plt.figure(figsize=(10, 8))
+plt.imshow(cm_top_norm, cmap='Blues')
+plt.title("Top-10 Classes Confusion Matrix")
+plt.colorbar()
+
+tick_marks_top = np.arange(len(classes_top))
+plt.xticks(tick_marks_top, classes_top, rotation=45, ha='right')
+plt.yticks(tick_marks_top, classes_top)
+
+# Add readable values
+for i in range(cm_top.shape[0]):
+    for j in range(cm_top.shape[1]):
+        plt.text(j, i, f"{cm_top_norm[i, j]*100:.1f}%",
+                 ha="center", va="center",
+                 color="white" if cm_top_norm[i, j] > 0.5 else "black",
+                 fontsize=8)
+
+plt.tight_layout()
+plt.savefig(os.path.join(report_graphs_dir, "confusion_matrix_top10.png"))
+plt.close()
+
+# -----------------------------
+# 4.2 CLASS-WISE ACCURACY TABLE
+# -----------------------------
+class_totals = cm.sum(axis=1)
+
+# IMPORTANT FIX: Safe division to prevent crashing if a class has 0 images
+accuracy_per_class = np.divide(
+    cm.diagonal(), 
+    class_totals, 
+    out=np.zeros_like(cm.diagonal(), dtype=float), 
+    where=(class_totals != 0)
+)
+
+summary_df = pd.DataFrame({
+    "Class": classes,
+    "Accuracy": accuracy_per_class
+})
+
+summary_df = summary_df.sort_values(by="Accuracy", ascending=False)
+summary_df.to_csv(os.path.join(report_tables_dir, "class_wise_accuracy.csv"), index=False)
+
+
+# -----------------------------
+# 12. TABLE VIII (CONFUSION MATRIX SUMMARY)
+# -----------------------------
+total_samples = np.sum(cm)
+correct_preds = np.trace(cm)
+incorrect_preds = total_samples - correct_preds
+
+cm_summary_df = pd.DataFrame([{
+    'Total Samples': total_samples,
+    'Correct Predictions': correct_preds,
+    'Incorrect Predictions': incorrect_preds,
+    'Accuracy': test_accuracy
+}])
+cm_summary_df.to_csv(os.path.join(report_tables_dir, "confusion_summary.csv"), index=False)
+
+# -----------------------------
+# 7. TABLE III (CLASSIFICATION REPORT)
+# -----------------------------
+clf_report = classification_report(y_true, y_pred, target_names=classes, output_dict=True)
+clf_df = pd.DataFrame(clf_report).transpose()
+clf_df.to_csv(os.path.join(report_tables_dir, "classification_report.csv"), index=True)
+
+# -----------------------------
+# 5. DATASET DISTRIBUTION GRAPH & 9. TABLE V
+# -----------------------------
+train_path = os.path.join(target_dir, "train")
+class_img_counts = {cls: len(os.listdir(os.path.join(train_path, cls))) for cls in os.listdir(train_path)}
+
+plt.figure(figsize=(12, 6))
+plt.bar(class_img_counts.keys(), class_img_counts.values())
+plt.xlabel("Class")
+plt.ylabel("Number of Images")
+plt.title("Training Dataset Distribution")
+plt.xticks(rotation=45, ha='right', fontsize=8)
+plt.tight_layout()
+plt.savefig(os.path.join(report_graphs_dir, "dataset_distribution.png"))
+plt.close()
+
+dataset_summary_df = pd.DataFrame(list(class_img_counts.items()), columns=['Class', 'Train Images'])
+dataset_summary_df.to_csv(os.path.join(report_tables_dir, "dataset_summary.csv"), index=False)
+
+# -----------------------------
+# 8. TABLE IV (DATASET SPLIT)
+# -----------------------------
+split_counts = {}
+for split in ["train", "val", "test"]:
+    split_dir = os.path.join(target_dir, split)
+    if os.path.exists(split_dir):
+        split_counts[split] = sum([len(files) for r, d, files in os.walk(split_dir)])
+split_df = pd.DataFrame(list(split_counts.items()), columns=['Split', 'Total Images'])
+split_df.to_csv(os.path.join(report_tables_dir, "dataset_split.csv"), index=False)
+
+# -----------------------------
+# 10. TABLE VI (MODEL ARCHITECTURE)
+# -----------------------------
+with open(os.path.join(report_tables_dir, "model_architecture.txt"), "w", encoding="utf-8") as f:
+    model.summary(print_fn=lambda x: f.write(x + '\n'))
+
+# -----------------------------
+# 11. TABLE VII (TRAINING CONFIG)
+# -----------------------------
+with open(os.path.join(report_tables_dir, "training_config.txt"), "w", encoding="utf-8") as f:
+    f.write("Model name: MobileNetV2 (Transfer Learning)\n")
+    f.write("Optimizer: Adam\n")
+    f.write("Learning Rate (Phase 1): 0.001\n")
+    f.write("Learning Rate (Phase 2): 1e-5\n")
+    f.write(f"Batch Size: {batch_size}\n")
+    f.write(f"Epochs (Phase 1): {epochs}\n")
+    f.write(f"Epochs (Phase 2): 5\n")
+    f.write("Unfrozen Layers: Top 50\n")
+    f.write("Dropout Rate: 0.2\n")
+    f.write("Loss function: categorical_crossentropy\n")
+    f.write("Callbacks: EarlyStopping, ModelCheckpoint\n")
+
+# -----------------------------
+# 13. SAMPLE OUTPUT IMAGES
+# -----------------------------
+val_base_path = os.path.join(target_dir, "test")
+all_test_images = []
+for cls in classes:
+    cls_path = os.path.join(val_base_path, cls)
+    imgs = [os.path.join(cls_path, img) for img in os.listdir(cls_path) if img.lower().endswith(('.png', '.jpg', '.jpeg'))]
+    all_test_images.extend(imgs)
+
+random.shuffle(all_test_images)
+sample_imgs = all_test_images[:5]
+
+for i, img_path in enumerate(sample_imgs):
+    img = load_img(img_path, target_size=img_size)
+    img_array = img_to_array(img) / 255.0
     img_array = np.expand_dims(img_array, axis=0)
 
-    prediction_probs = model.predict(img_array)[0]
-    predicted_index = np.argmax(prediction_probs)
-    confidence = np.max(prediction_probs)
-    class_label = class_names[predicted_index]
+    pred_probs = model.predict(img_array)[0]
+    pred_idx = np.argmax(pred_probs)
+    conf = np.max(pred_probs)
+    predicted_label = classes[pred_idx]
+    
+    true_label = os.path.basename(os.path.dirname(img_path))
+    
+    plt.figure()
+    plt.imshow(img)
+    plt.title(f"True: {true_label}\nPred: {predicted_label}\nConf: {conf*100:.1f}%")
+    plt.axis('off')
+    plt.tight_layout()
+    plt.savefig(os.path.join(sample_outputs_dir, f"sample_prediction_{i+1}.png"))
+    plt.close()
 
-    if confidence > 0.85:
-        decision = f"{class_label} detected → Alert Farmer"
-    elif confidence > 0.6:
-        decision = f"{class_label} detected → Monitor"
+# -----------------------------
+# 15. FINAL PRINT
+# -----------------------------
+print("\nAll report outputs generated successfully.")
+
+# Final Inference Function (API Ready)
+def predict_image(image):
+    """
+    Takes a cv2 image array as input and predicts the disease.
+    Returns a formatted JSON-ready dictionary.
+    """
+    img = cv2.resize(image, (160, 160))
+    img = img / 255.0
+    img = np.expand_dims(img, axis=0)
+
+    probs = model.predict(img)[0]
+    idx = np.argmax(probs)
+    class_label = classes[idx]
+    confidence = min(float(np.max(probs)), 0.99)
+
+    # Parse API format details
+    parts = class_label.split("___")
+    plant = parts[0].replace("_", " ") if len(parts) > 0 else class_label
+    
+    if len(parts) > 1:
+        if "healthy" in parts[1].lower():
+            status = "Healthy"
+            disease = "None"
+        else:
+            status = "Diseased"
+            disease = parts[1].replace("_", " ")
     else:
-        decision = "Low confidence → Send to Expert"
+        status = "Unknown"
+        disease = "Unknown"
 
-    return class_label, confidence, decision
+    # Decision Logic (FIXED)
+    if status == "Healthy":
+        decision = "No Action Needed"
+    else:
+        if confidence > 0.85:
+            decision = "Alert Farmer"
+        elif confidence > 0.6:
+            decision = "Monitor"
+        else:
+            decision = "Send to Expert"
+
+    return {
+        "plant": plant,
+        "status": status,
+        "disease": disease,
+        "confidence": round(confidence, 2),
+        "decision": decision
+    }
 
 
-#Validation Step 
+# Validation Step 
 val_base_path = os.path.join(target_dir, "val")
-
 val_classes = os.listdir(val_base_path)
 val_class = random.choice(val_classes)  
 val_class_path = os.path.join(val_base_path, val_class)
 
-val_images = [
-    img for img in os.listdir(val_class_path)
-    if img.lower().endswith(('.png', '.jpg', '.jpeg'))
-]
+val_images = [img for img in os.listdir(val_class_path) if img.lower().endswith(('.png', '.jpg', '.jpeg'))]
 
-if len(val_images) == 0:
+if not val_images:
     raise ValueError("No images found in validation folder!")
 
 selected_image = random.choice(val_images)
-
 sample_image_path = os.path.join(val_class_path, selected_image)
 
-print(f"Selected validation image: {sample_image_path}") 
+print(f"\nSelected validation image: {sample_image_path}") 
 
-class_label, conf, decision = uav_decision(sample_image_path)
+# Read and process image for the inference function
+test_image = cv2.imread(sample_image_path)
+test_image = cv2.cvtColor(test_image, cv2.COLOR_BGR2RGB) # Ensure RGB format matching training data
+
+# Perform Prediction
+api_output = predict_image(test_image)
 
 print("\n--- UAV DECISION OUTPUT ---")
-print(f"Predicted Class : {class_label}")
-print(f"Confidence      : {conf * 100:.2f}%")
-print(f"Decision        : {decision}")
+print(json.dumps(api_output, indent=2))

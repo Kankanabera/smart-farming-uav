@@ -1,19 +1,40 @@
+@"
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
+*.pyo
 .venv/
+.env
+*.egg-info/
 
-# Models and Data
-dataset/
-graphs/
-archive_extras/
-model_plant_disease_detection/
+# Model files (too large for GitHub)
 *.h5
-best_model.h5
-model_baseline.h5
-split_log.json
+*.tflite
+*.pb
+*.onnx
 
-# OS Files
-.DS_Store
-Thumbs.db
+# Datasets (too large)
+dataset/
+dataset_binary/
+dataset_binary_split/
+
+# Training run logs
+run_*/
+
+# Android build files
+krishinoor-master/.gradle/
+krishinoor-master/build/
+krishinoor-master/local.properties
+krishinoor-master/*.iml
+krishinoor-master/.idea/
+krishinoor-master/captures/
+
+# Zip files
+*.zip
+
+# VS Code
+.vscode/
+
+# Model training intermediate files
+model_plant_disease_detection/
+"@ | Out-File -FilePath .gitignore -Encoding utf8

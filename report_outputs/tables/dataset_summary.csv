@@ -1,0 +1,39 @@
+Class,Train Images
+Apple___Apple_scab,767
+Apple___Black_rot,874
+Apple___Cedar_apple_rust,751
+Apple___healthy,1491
+Blueberry___healthy,1373
+Cherry___healthy,905
+Cherry___Powdery_mildew,866
+Corn___Cercospora_leaf_spot Gray_leaf_spot,898
+Corn___Common_rust,1092
+Corn___healthy,820
+Corn___Northern_Leaf_Blight,900
+Grape___Black_rot,1080
+Grape___Esca_(Black_Measles),1253
+Grape___healthy,911
+Grape___Leaf_blight_(Isariopsis_Leaf_Spot),976
+Orange___Haunglongbing_(Citrus_greening),3452
+Peach___Bacterial_spot,2083
+Peach___healthy,899
+"Pepper,_bell___Bacterial_spot",923
+"Pepper,_bell___healthy",1340
+Potato___Early_blight,907
+Potato___healthy,915
+Potato___Late_blight,915
+Raspberry___healthy,909
+Soybean___healthy,4623
+Squash___Powdery_mildew,1666
+Strawberry___healthy,907
+Strawberry___Leaf_scorch,1019
+Tomato___Bacterial_spot,1936
+Tomato___Early_blight,903
+Tomato___healthy,1448
+Tomato___Late_blight,1707
+Tomato___Leaf_Mold,909
+Tomato___Septoria_leaf_spot,1608
+Tomato___Spider_mites Two-spotted_spider_mite,1513
+Tomato___Target_Spot,1286
+Tomato___Tomato_mosaic_virus,905
+Tomato___Tomato_Yellow_Leaf_Curl_Virus,3691

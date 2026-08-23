@@ -1,35 +1,45 @@
-# Python
+# Environment variables & secrets
+.env
+
+# Virtual environments
+.venv/
+env/
+venv/
+
+# Python caches
 __pycache__/
 *.py[cod]
-*.pyo
-.venv/
-.env
-*.egg-info/
+.pytest_cache/
 
-# Model files (too large for GitHub)
+# IDE / Editor folders
+.vscode/
+.idea/
+
+# Large Model weights & Numerical stats
 *.h5
+*.keras
+*.npz
 *.tflite
-*.pb
-*.onnx
+*.pt
+*.pth
 
-# Datasets & raw images (too large for GitHub)
+# Large Dataset directories
+original dataset/
 dataset/
 dataset_binary/
 dataset_binary_split/
-original dataset/
+removed_images/
 
-# Model training intermediate files & OOD stats
+# Training artifacts & logs
 run_*/
-multitask_mahalanobis.npz
+run_binary_*/
+run_multitask_*/
+graphs/
+archive/
+
+# Zip files and generated PDFs
+*.zip
+*.pdf
 
 # Android App folder (excluded per user request)
 krishinoor-master/
-
-# Zip files
-*.zip
-
-# VS Code
-.vscode/
-
-# Model training intermediate files
-model_plant_disease_detection/

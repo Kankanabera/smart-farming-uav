@@ -1,4 +1,3 @@
-@"
 # Python
 __pycache__/
 *.py[cod]
@@ -13,21 +12,18 @@ __pycache__/
 *.pb
 *.onnx
 
-# Datasets (too large)
+# Datasets & raw images (too large for GitHub)
 dataset/
 dataset_binary/
 dataset_binary_split/
+original dataset/
 
-# Training run logs
+# Model training intermediate files & OOD stats
 run_*/
+multitask_mahalanobis.npz
 
-# Android build files
-krishinoor-master/.gradle/
-krishinoor-master/build/
-krishinoor-master/local.properties
-krishinoor-master/*.iml
-krishinoor-master/.idea/
-krishinoor-master/captures/
+# Android App folder (excluded per user request)
+krishinoor-master/
 
 # Zip files
 *.zip
@@ -37,4 +33,3 @@ krishinoor-master/captures/
 
 # Model training intermediate files
 model_plant_disease_detection/
-"@ | Out-File -FilePath .gitignore -Encoding utf8

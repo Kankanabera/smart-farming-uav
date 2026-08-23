@@ -5,6 +5,8 @@ Dataset: dataset_binary/Healthy & dataset_binary/Diseased
 """
 
 import os
+import json
+import random
 import numpy as np
 import matplotlib
 matplotlib.use('Agg')
@@ -21,18 +23,27 @@ from tensorflow.keras.layers import (
 from tensorflow.keras.callbacks import EarlyStopping, ModelCheckpoint
 from tensorflow.keras.optimizers import Adam
 from sklearn.model_selection import train_test_split
+from sklearn.utils.class_weight import compute_class_weight
 import shutil
+
+from pathlib import Path
+from source_split import ensure_source_split
+
+random.seed(42)
+np.random.seed(42)
+tf.random.set_seed(42)
 
 # ──────────────────────────────────────────────────────────────
 # CONFIGURATION
 # ──────────────────────────────────────────────────────────────
-BINARY_DATASET = "C:/Desktop/minor project/dataset_binary"
-SPLIT_DATASET  = "C:/Desktop/minor project/dataset_binary_split"  # temp split folder
-IMG_SIZE       = (160, 160)
+PROJECT_ROOT = Path(__file__).resolve().parent
+SOURCE_DATASET = str(PROJECT_ROOT / "original dataset")
+BINARY_DATASET = str(PROJECT_ROOT / "dataset_binary")
+IMG_SIZE       = (224, 224)
 BATCH_SIZE     = 32
-EPOCHS_PHASE1  = 5
-EPOCHS_PHASE2  = 5
-UNFREEZE_LAYERS = 30
+EPOCHS_PHASE1  = 12
+EPOCHS_PHASE2  = 4
+UNFREEZE_LAYERS = 12
 MODEL_SAVE_PATH = "binary_model.h5"
 
 # Timestamped output directory to preserve historical runs
@@ -41,48 +52,41 @@ os.makedirs(RUN_DIR, exist_ok=True)
 print(f"\n📁 Output directory: {RUN_DIR}")
 
 # ──────────────────────────────────────────────────────────────
-# STEP 1: SPLIT DATASET (70 / 15 / 15)
+# STEP 1: USE THE SHARED SOURCE-LEVEL SPLIT
 # ──────────────────────────────────────────────────────────────
-def split_dataset(src, dst, val_ratio=0.15, test_ratio=0.15, seed=42):
-    """
-    Splits images from each class folder into train/val/test sub-splits.
-    Copies files — never moves/modifies originals.
-    """
-    if os.path.exists(dst):
-        print("⚠️  Split folder already exists — reusing it. Delete to re-split.")
-        return
+def prepare_binary_splits(dataset_root):
+    manifest = ensure_source_split(SOURCE_DATASET, test_ratio=0.1, val_ratio=0.1)
+    for split_name in ["train", "val", "test"]:
+        for class_name in ["Healthy", "Diseased"]:
+            split_dir = os.path.join(dataset_root, split_name, class_name)
+            os.makedirs(split_dir, exist_ok=True)
+            for existing in os.listdir(split_dir):
+                path = os.path.join(split_dir, existing)
+                if os.path.isfile(path):
+                    os.remove(path)
 
-    print("\n🔀 Splitting dataset into train / val / test ...")
-    for class_name in ["Healthy", "Diseased"]:
-        src_class = os.path.join(src, class_name)
-        images = [
-            f for f in os.listdir(src_class)
-            if f.lower().endswith((".jpg", ".jpeg", ".png"))
-        ]
-        np.random.seed(seed)
-        np.random.shuffle(images)
+    for folder_name in sorted(os.listdir(SOURCE_DATASET)):
+        class_path = os.path.join(SOURCE_DATASET, folder_name)
+        if not os.path.isdir(class_path) or folder_name in {"train", "val", "test", "removed_images", "graphs"}:
+            continue
+        is_healthy = "healthy" in folder_name.lower()
+        for image_name in sorted(os.listdir(class_path)):
+            if not image_name.lower().endswith((".jpg", ".jpeg", ".png")):
+                continue
+            rel_path = f"{folder_name}/{image_name}"
+            split_name = manifest.get(rel_path)
+            if split_name is None:
+                continue
+            src_image = os.path.join(class_path, image_name)
+            target_dir = os.path.join(dataset_root, split_name, "Healthy" if is_healthy else "Diseased")
+            os.makedirs(target_dir, exist_ok=True)
+            safe_name = f"{folder_name}_{image_name}"
+            shutil.copy2(src_image, os.path.join(target_dir, safe_name))
 
-        n      = len(images)
-        n_test = int(n * test_ratio)
-        n_val  = int(n * val_ratio)
-
-        splits = {
-            "test":  images[:n_test],
-            "val":   images[n_test:n_test + n_val],
-            "train": images[n_test + n_val:]
-        }
-
-        for split, files in splits.items():
-            dst_dir = os.path.join(dst, split, class_name)
-            os.makedirs(dst_dir, exist_ok=True)
-            for f in files:
-                shutil.copy2(os.path.join(src_class, f), os.path.join(dst_dir, f))
-            print(f"  {class_name} / {split:5s}: {len(files)} images")
-
-    print("✅ Split complete.\n")
+    print("✅ Shared source split applied to binary dataset.\n")
 
 
-split_dataset(BINARY_DATASET, SPLIT_DATASET)
+prepare_binary_splits(BINARY_DATASET)
 
 # ──────────────────────────────────────────────────────────────
 # STEP 2: DATA GENERATORS
@@ -90,17 +94,21 @@ split_dataset(BINARY_DATASET, SPLIT_DATASET)
 
 # Training generator — augmentation applied
 train_datagen = ImageDataGenerator(
-    rescale=1./255,
+    preprocessing_function=tf.keras.applications.mobilenet_v2.preprocess_input,
     rotation_range=20,
+    width_shift_range=0.1,
+    height_shift_range=0.1,
+    shear_range=0.1,
+    brightness_range=[0.8, 1.2],
     horizontal_flip=True,
     zoom_range=0.2
 )
 
 # Val / Test — only rescale, no augmentation
-val_test_datagen = ImageDataGenerator(rescale=1./255)
+val_test_datagen = ImageDataGenerator(preprocessing_function=tf.keras.applications.mobilenet_v2.preprocess_input)
 
 train_gen = train_datagen.flow_from_directory(
-    os.path.join(SPLIT_DATASET, "train"),
+    os.path.join(BINARY_DATASET, "train"),
     target_size=IMG_SIZE,
     batch_size=BATCH_SIZE,
     class_mode="binary",
@@ -108,7 +116,7 @@ train_gen = train_datagen.flow_from_directory(
 )
 
 val_gen = val_test_datagen.flow_from_directory(
-    os.path.join(SPLIT_DATASET, "val"),
+    os.path.join(BINARY_DATASET, "val"),
     target_size=IMG_SIZE,
     batch_size=BATCH_SIZE,
     class_mode="binary",
@@ -116,7 +124,7 @@ val_gen = val_test_datagen.flow_from_directory(
 )
 
 test_gen = val_test_datagen.flow_from_directory(
-    os.path.join(SPLIT_DATASET, "test"),
+    os.path.join(BINARY_DATASET, "test"),
     target_size=IMG_SIZE,
     batch_size=BATCH_SIZE,
     class_mode="binary",
@@ -126,6 +134,25 @@ test_gen = val_test_datagen.flow_from_directory(
 print(f"Training   samples: {train_gen.samples}")
 print(f"Validation samples: {val_gen.samples}")
 print(f"Test       samples: {test_gen.samples}")
+print(f"Binary train class_indices: {train_gen.class_indices}")
+metadata_path = PROJECT_ROOT / "multitask_metadata.json"
+if metadata_path.exists():
+    with open(metadata_path, "r", encoding="utf-8") as metadata_file:
+        metadata_class_names = json.load(metadata_file).get("class_names", [])
+    print(f"Multitask metadata CLASS_NAMES: {metadata_class_names}")
+    print("Binary/multitask healthy mapping matches metadata: "
+          f"{set(name for name, index in train_gen.class_indices.items() if index == 1) == {'Healthy'} and any('healthy' in name.lower() for name in metadata_class_names)}")
+
+classes_arr = np.array(train_gen.classes, dtype=np.int32)
+unique_cls, counts = np.unique(classes_arr, return_counts=True)
+total_samples = len(classes_arr)
+n_classes = len(unique_cls)
+
+class_weights_dict = {
+    int(cls): float(total_samples / (n_classes * count))
+    for cls, count in zip(unique_cls, counts)
+}
+print(f"Class weights: {class_weights_dict}")
 
 # ──────────────────────────────────────────────────────────────
 # STEP 3: BUILD MODEL
@@ -133,7 +160,7 @@ print(f"Test       samples: {test_gen.samples}")
 print("\n🏗️  Building MobileNetV2 binary model ...")
 
 base_model = MobileNetV2(
-    input_shape=(160, 160, 3),
+    input_shape=(224, 224, 3),
     include_top=False,
     weights='imagenet'
 )
@@ -143,9 +170,9 @@ model = Sequential([
     base_model,
     GlobalAveragePooling2D(),
     BatchNormalization(),
-    Dense(128, activation='relu'),
-    Dropout(0.2),
-    Dense(1, activation='sigmoid')   # Binary output
+    Dense(128, activation='relu', kernel_regularizer=tf.keras.regularizers.l2(1e-4)),
+    Dropout(0.5),
+    Dense(1, activation='sigmoid', kernel_regularizer=tf.keras.regularizers.l2(1e-4))   # Binary output
 ])
 
 model.summary()
@@ -172,11 +199,12 @@ history1 = model.fit(
     epochs=EPOCHS_PHASE1,
     validation_data=val_gen,
     callbacks=callbacks_p1,
+    class_weight=class_weights_dict,
     verbose=1
 )
 
 # ──────────────────────────────────────────────────────────────
-# STEP 5: PHASE 2  — Fine-tune last 30 layers
+# STEP 5: PHASE 2  — Fine-tune only the final MobileNetV2 tail
 # ──────────────────────────────────────────────────────────────
 print(f"\n🔧 PHASE 2: Fine-tuning last {UNFREEZE_LAYERS} layers ...")
 
@@ -184,16 +212,21 @@ base_model.trainable = True
 for layer in base_model.layers[:-UNFREEZE_LAYERS]:
     layer.trainable = False
 
+# Keep BatchNorm frozen during fine-tuning to avoid unstable running statistics.
+for layer in base_model.layers:
+    if isinstance(layer, tf.keras.layers.BatchNormalization):
+        layer.trainable = False
+
 print(f"Trainable layers: {sum(1 for l in model.layers if l.trainable)}")
 
 checkpoint_path_p2 = os.path.join(RUN_DIR, "best_binary_model.h5")
 callbacks_p2 = [
-    EarlyStopping(monitor='val_loss', patience=3, restore_best_weights=True, verbose=1),
+    EarlyStopping(monitor='val_loss', patience=2, restore_best_weights=True, verbose=1),
     ModelCheckpoint(checkpoint_path_p2, monitor='val_accuracy', save_best_only=True, verbose=1)
 ]
 
 model.compile(
-    optimizer=Adam(learning_rate=5e-6),
+    optimizer=Adam(learning_rate=1e-5),
     loss='binary_crossentropy',
     metrics=['accuracy']
 )
@@ -203,6 +236,7 @@ history2 = model.fit(
     epochs=EPOCHS_PHASE2,
     validation_data=val_gen,
     callbacks=callbacks_p2,
+    class_weight=class_weights_dict,
     verbose=1
 )
 
@@ -211,7 +245,9 @@ history2 = model.fit(
 # ──────────────────────────────────────────────────────────────
 final_model_path = os.path.join(RUN_DIR, MODEL_SAVE_PATH)
 model.save(final_model_path)
+model.save(PROJECT_ROOT / MODEL_SAVE_PATH)
 print(f"\n💾 Model saved: {final_model_path}")
+print(f"💾 Model copied to project root: {PROJECT_ROOT / MODEL_SAVE_PATH}")
 
 # ──────────────────────────────────────────────────────────────
 # STEP 7: GENERATE ACCURACY & LOSS GRAPHS
@@ -293,11 +329,14 @@ with open(config_path, "w", encoding="utf-8") as f:
     f.write(f"Batch Size: {BATCH_SIZE}\n")
     f.write(f"Optimizer: Adam\n")
     f.write(f"Learning Rate (Phase 1): 0.001\n")
-    f.write(f"Learning Rate (Phase 2): 5e-6\n")
+    f.write(f"Learning Rate (Phase 2): 1e-5\n")
     f.write(f"Epochs (Phase 1): {EPOCHS_PHASE1}\n")
     f.write(f"Epochs (Phase 2): {EPOCHS_PHASE2}\n")
     f.write(f"Unfrozen Layers: Last {UNFREEZE_LAYERS}\n")
-    f.write(f"Dropout Rate: 0.2\n")
+    f.write(f"Dropout Rate: 0.5\n")
+    f.write(f"L2 Regularization: 1e-4 on Dense layers\n")
+    f.write(f"Phase 2 BatchNorm frozen: True\n")
+    f.write(f"Class Weights: {class_weights_dict}\n")
     f.write(f"Loss Function: binary_crossentropy\n")
     f.write(f"Callbacks: EarlyStopping, ModelCheckpoint\n")
     f.write("=" * 50 + "\n")

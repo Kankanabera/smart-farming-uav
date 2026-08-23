@@ -1,0 +1,25 @@
+{
+  "class_names": [
+    "Rose___Black Spot",
+    "Rose___Downy Mildew",
+    "Rose___Healthy"
+  ],
+  "healthy_class_indices": [
+    2
+  ],
+  "img_size": [
+    224,
+    224
+  ],
+  "unfreeze_layers": 12,
+  "epochs_phase1": 12,
+  "epochs_phase2": 4,
+  "mahalanobis_threshold": 3199.289775390629,
+  "test_metrics": {
+    "loss": 0.5011239647865295,
+    "compile_metrics": 0.2075614482164383,
+    "binary_head_loss": 0.24210751056671143,
+    "multiclass_head_loss": 0.8717948794364929
+  },
+  "temperature": 1.5
+}

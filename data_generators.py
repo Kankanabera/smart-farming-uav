@@ -24,26 +24,26 @@ def create_data_generators(dataset_dir):
         raise FileNotFoundError(f"Ensure that 'train', 'val', and 'test' folders exist in {dataset_dir}")
     
     # Hyperparameters as per requirements
-    TARGET_SIZE = (160, 160)
+    TARGET_SIZE = (224, 224)
     BATCH_SIZE = 16
     CLASS_MODE = 'categorical'
 
     # 1. Training ImageDataGenerator with Data Augmentation
     # Augmentation helps prevent overfitting by artificially expanding the training dataset
     train_datagen = ImageDataGenerator(
-        rescale=1./255,
-        rotation_range=25,
-        width_shift_range=0.2,
-        height_shift_range=0.2,
-        zoom_range=0.2,
-        shear_range=0.15,
+        preprocessing_function=tf.keras.applications.mobilenet_v2.preprocess_input,
+        rotation_range=15,
+        width_shift_range=0.1,
+        height_shift_range=0.1,
+        zoom_range=0.1,
+        shear_range=0.1,
         horizontal_flip=True,
         fill_mode='nearest'
     )
 
     # 2. Validation and Testing ImageDataGenerator (No Augmentation)
     # We only apply rescaling for evaluation datasets
-    eval_datagen = ImageDataGenerator(rescale=1./255)
+    eval_datagen = ImageDataGenerator(preprocessing_function=tf.keras.applications.mobilenet_v2.preprocess_input)
 
     # 3. Create flow_from_directory for each split
     print("-" * 50)
@@ -62,7 +62,7 @@ def create_data_generators(dataset_dir):
         target_size=TARGET_SIZE,
         batch_size=BATCH_SIZE,
         class_mode=CLASS_MODE,
-        shuffle=True               # Set to True (shuffle=False is only for the test generator)
+        shuffle=False              # Keep validation order stable for reliable metrics
     )
 
     print("\nSetting up Testing Data Generator:")

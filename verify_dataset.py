@@ -1,6 +1,6 @@
 import os
 
-def verify_dataset(dataset_path, imbalance_threshold=10):
+def verify_dataset(dataset_path, imbalance_threshold=10, reliability_threshold=50):
     """
     Verifies the image dataset for multi-class classification.
     Expects dataset_path to contain 'train', 'val', and 'test' folders.
@@ -10,6 +10,26 @@ def verify_dataset(dataset_path, imbalance_threshold=10):
     # Check if dataset path exists
     if not os.path.exists(dataset_path):
         print(f"Error: Dataset path '{dataset_path}' does not exist.")
+        return
+
+    split_paths = [os.path.join(dataset_path, split) for split in splits]
+    if not any(os.path.isdir(path) for path in split_paths):
+        raw_classes = sorted(
+            d for d in os.listdir(dataset_path)
+            if os.path.isdir(os.path.join(dataset_path, d))
+        )
+        print("=" * 65)
+        print(" RAW DATASET VERIFICATION REPORT")
+        print("=" * 65)
+        print(f"Total number of classes found: {len(raw_classes)}\n")
+        for cls in raw_classes:
+            count = sum(
+                1 for name in os.listdir(os.path.join(dataset_path, cls))
+                if os.path.isfile(os.path.join(dataset_path, cls, name))
+            )
+            risk = " [!] val/test reliability risk after splitting" if count < reliability_threshold else ""
+            print(f"{cls}: {count} images{risk}")
+        print(f"\nReliability threshold: {reliability_threshold} images per class")
         return
 
     # Check for required splits
@@ -66,6 +86,18 @@ def verify_dataset(dataset_path, imbalance_threshold=10):
         print(f"{cls:<25} | {train_cnt:<8} | {val_cnt:<8} | {test_cnt:<8} | {total:<8}")
     print("-" * 65)
     print()
+
+    reliability_risks = [
+        (cls, class_stats[cls]['val'], class_stats[cls]['test'])
+        for cls in sorted(all_classes)
+        if class_stats[cls]['val'] < reliability_threshold
+        or class_stats[cls]['test'] < reliability_threshold
+    ]
+    if reliability_risks:
+        print(f"[!] VAL/TEST RELIABILITY RISK (under {reliability_threshold} images):")
+        for cls, val_count, test_count in reliability_risks:
+            print(f"  - {cls}: val={val_count}, test={test_count}")
+        print()
 
     # 3. Detect empty folders
     if empty_folders:

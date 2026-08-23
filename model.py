@@ -1,8 +1,8 @@
 import os
 import json
 import time
-import random
 import shutil
+import random
 import numpy as np
 import matplotlib.pyplot as plt
 import cv2
@@ -19,18 +19,20 @@ from sklearn.utils.class_weight import compute_class_weight
 from tensorflow.keras.callbacks import EarlyStopping, ModelCheckpoint
 import pandas as pd
 from data_generators import create_data_generators
+from source_split import DESTINATION_DATASET_DIRECTORY, ensure_source_split
 
-dataset_path = "C:\\Desktop\\minor project\\dataset"
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+dataset_path = os.path.join(PROJECT_ROOT, "original dataset")
 
-img_size = (160, 160)
+img_size = (224, 224)
 batch_size = 16
 
-train_split = 0.7
-val_split = 0.15
-test_split = 0.15
+train_split = 0.8
+val_split = 0.1
+test_split = 0.1
 
 source_dir = dataset_path
-target_dir = dataset_path
+target_dir = DESTINATION_DATASET_DIRECTORY
 
 #Dataset Cleaning
 def clean_dataset(source_dir, classes, min_size=(50, 50)):
@@ -39,6 +41,16 @@ def clean_dataset(source_dir, classes, min_size=(50, 50)):
 
     removed_base = os.path.join(source_dir, "removed_images")
     os.makedirs(removed_base, exist_ok=True)
+
+    def move_rejected_file(src_path, cls_name, reason):
+        target_dir = os.path.join(removed_base, "cleaning", reason, cls_name)
+        os.makedirs(target_dir, exist_ok=True)
+        base_name = os.path.basename(src_path)
+        dest_path = os.path.join(target_dir, base_name)
+        if os.path.exists(dest_path):
+            stem, ext = os.path.splitext(base_name)
+            dest_path = os.path.join(target_dir, f"{stem}_{int(time.time() * 1000)}{ext}")
+        shutil.move(src_path, dest_path)
 
     for cls in classes:
         cls_path = os.path.join(source_dir, cls)
@@ -52,7 +64,7 @@ def clean_dataset(source_dir, classes, min_size=(50, 50)):
 
             # Skip non-image files
             if not img_name.lower().endswith(('.png', '.jpg', '.jpeg')):
-                os.remove(img_path)
+                move_rejected_file(img_path, cls, "non_image")
                 removed += 1
                 continue
 
@@ -61,25 +73,25 @@ def clean_dataset(source_dir, classes, min_size=(50, 50)):
 
                 # Corrupted image
                 if img is None:
-                    os.remove(img_path)
+                    move_rejected_file(img_path, cls, "corrupted")
                     removed += 1
                     continue
 
                 # Too small image
                 h, w, _ = img.shape
                 if h < min_size[0] or w < min_size[1]:
-                    os.remove(img_path)
+                    move_rejected_file(img_path, cls, "too_small")
                     removed += 1
                     continue
 
                 # Nearly blank image
                 if np.mean(img) < 5 or np.mean(img) > 250:
-                    os.remove(img_path)
+                    move_rejected_file(img_path, cls, "blank_or_overexposed")
                     removed += 1
                     continue
 
             except Exception as e:
-                os.remove(img_path)
+                move_rejected_file(img_path, cls, "read_error")
                 removed += 1
 
     print("\nDataset cleaning completed.")
@@ -89,7 +101,13 @@ def clean_dataset(source_dir, classes, min_size=(50, 50)):
 # Dynamically get class names from dataset directory (ignoring system/generated folders)
 ignore_folders = {'train', 'val', 'test', 'removed_images', 'graphs'}
 class_names = sorted([d for d in os.listdir(dataset_path) 
-                      if os.path.isdir(os.path.join(dataset_path, d)) and d not in ignore_folders])
+                        if os.path.isdir(os.path.join(dataset_path, d)) and d not in ignore_folders])
+
+if not class_names:
+    raise RuntimeError(
+        f"No dataset classes found in '{dataset_path}'. "
+        "Place class folders in the source dataset directory before training."
+    )
 
 # Clean raw dataset before splitting
 clean_dataset(
@@ -182,93 +200,50 @@ os.makedirs(graph_dir, exist_ok=True)
 classes = class_names
 
 #Dataset Splitting
-def is_dataset_already_split(target_dir, classes):
-    # Check if folders exist and contain images
+random.seed(42)
+np.random.seed(42)
+tf.random.set_seed(42)
+
+
+def prepare_split_directories(target_dir, classes):
     for split in ["train", "val", "test"]:
         split_dir = os.path.join(target_dir, split)
-        if not os.path.exists(split_dir):
-            return False
+        if os.path.exists(split_dir):
+            for entry in os.listdir(split_dir):
+                entry_path = os.path.join(split_dir, entry)
+                if os.path.isdir(entry_path):
+                    shutil.rmtree(entry_path)
+                else:
+                    os.remove(entry_path)
+        os.makedirs(split_dir, exist_ok=True)
         for cls in classes:
-            cls_dir = os.path.join(split_dir, cls)
-            if not os.path.exists(cls_dir) or not os.listdir(cls_dir):
-                return False
-    return True
+            os.makedirs(os.path.join(split_dir, cls), exist_ok=True)
+
 
 def split_dataset_if_needed(source_dir, target_dir, classes, train_split, val_split):
-    split_log_path = os.path.join(os.path.dirname(target_dir), "split_log.json")
-    log_data = {"processed_images": []}
-    
-    if os.path.exists(split_log_path):
-        try:
-            with open(split_log_path, 'r') as f:
-                log_data = json.load(f)
-        except json.JSONDecodeError:
-            pass
-            
-    processed_set = set(log_data.get("processed_images", []))
-    
-    new_images = 0
-    skipped_images = 0
-    images_to_process = {}
-    
-    for cls in classes:
-        class_path = os.path.join(source_dir, cls)
-        if not os.path.exists(class_path):
-            continue
-        all_imgs = [f for f in os.listdir(class_path) if f.lower().endswith(('.png', '.jpg', '.jpeg')) and os.path.isfile(os.path.join(class_path, f))]
-        
-        new_class_imgs = [img for img in all_imgs if f"{cls}/{img}" not in processed_set]
-        skipped_images += (len(all_imgs) - len(new_class_imgs))
-        new_images += len(new_class_imgs)
-        
-        images_to_process[cls] = new_class_imgs
-    
-    already_split = is_dataset_already_split(target_dir, classes)
-    
-    if already_split and new_images == 0:
-        print("\nDataset already split. Skipping splitting step.")
-        return
-        
-    if new_images > 0:
-        print(f"\nNew images detected: {new_images}")
-        if skipped_images > 0:
-            print(f"Skipping {skipped_images} existing images.")
-            
-    for split in ["train", "val", "test"]:
-        for cls in classes:
-            os.makedirs(os.path.join(target_dir, split, cls), exist_ok=True)
+    split_ratio_test = 1.0 - train_split - val_split
+    split_manifest = ensure_source_split(source_dir, test_ratio=split_ratio_test, val_ratio=val_split)
+    prepare_split_directories(target_dir, classes)
 
     for cls in classes:
-        images = images_to_process[cls]
-        if not images:
+        cls_path = os.path.join(source_dir, cls)
+        if not os.path.exists(cls_path):
             continue
-            
-        random.shuffle(images)
-        total = len(images)
-        
-        train_end = int(total * train_split)
-        val_end = train_end + int(total * val_split)
-        
-        train_imgs = images[:train_end]
-        val_imgs = images[train_end:val_end]
-        test_imgs = images[val_end:]
-        
-        for img in train_imgs:
-            shutil.copy(os.path.join(source_dir, cls, img), os.path.join(target_dir, "train", cls, img))
-            log_data["processed_images"].append(f"{cls}/{img}")
+        for img in sorted(os.listdir(cls_path)):
+            img_path = os.path.join(cls_path, img)
+            if not img_path.lower().endswith(('.png', '.jpg', '.jpeg')) or not os.path.isfile(img_path):
+                continue
+            split_name = split_manifest.get(f"{cls}/{img}")
+            if split_name is None:
+                continue
+            dest_dir = os.path.join(target_dir, split_name, cls)
+            os.makedirs(dest_dir, exist_ok=True)
+            shutil.copy2(img_path, os.path.join(dest_dir, img))
 
-        for img in val_imgs:
-            shutil.copy(os.path.join(source_dir, cls, img), os.path.join(target_dir, "val", cls, img))
-            log_data["processed_images"].append(f"{cls}/{img}")
-
-        for img in test_imgs:
-            shutil.copy(os.path.join(source_dir, cls, img), os.path.join(target_dir, "test", cls, img))
-            log_data["processed_images"].append(f"{cls}/{img}")
-
-    with open(split_log_path, 'w') as f:
-        json.dump(log_data, f)
-        
-    print("Splitting completed.")
+    print("Shared source split applied.")
+    print(f"Train: {sum(1 for value in split_manifest.values() if value == 'train')}")
+    print(f"Val:   {sum(1 for value in split_manifest.values() if value == 'val')}")
+    print(f"Test:  {sum(1 for value in split_manifest.values() if value == 'test')}")
 
 split_dataset_if_needed(source_dir, target_dir, classes, train_split, val_split)
 
@@ -297,7 +272,7 @@ train_generator, val_generator, test_generator = create_data_generators(target_d
 classes = list(train_generator.class_indices.keys())
 
 # Transfer Learning MODEL with MobileNetV2
-input_shape = (160, 160, 3)
+input_shape = (224, 224, 3)
 
 # Load the base model
 base_model = MobileNetV2(
@@ -315,9 +290,9 @@ model = Sequential([
     base_model,
     GlobalAveragePooling2D(),
     BatchNormalization(),
-    Dense(128, activation='relu'),
+    Dense(128, activation='relu', kernel_regularizer=tf.keras.regularizers.l2(1e-4)),
     Dropout(0.2),
-    Dense(num_classes, activation='softmax')
+    Dense(num_classes, activation='softmax', kernel_regularizer=tf.keras.regularizers.l2(1e-4))
 ])
 
 #Compile the model
@@ -348,11 +323,19 @@ print(class_weights_dict)
 
 #Model Training
 epochs = 5
+callbacks_phase1 = [
+    EarlyStopping(monitor='val_loss', patience=3, restore_best_weights=True),
+    ModelCheckpoint(
+        filepath=os.path.join(run_dir, 'best_model_phase1.h5'),
+        monitor='val_loss', mode='min', save_best_only=True
+    )
+]
 history = model.fit(
     train_generator,
     validation_data=val_generator,
     epochs=epochs,
-    class_weight=class_weights_dict
+    class_weight=class_weights_dict,
+    callbacks=callbacks_phase1
 )
 model.save(os.path.join(run_dir, "model_baseline.h5"))
 
@@ -366,6 +349,15 @@ for layer in base_model.layers[:-50]:
 
 for layer in base_model.layers[-50:]:
     layer.trainable = True
+
+# Explicitly freeze all BatchNormalization layers during Phase 2 fine-tuning to maintain running statistic stability
+for layer in base_model.layers:
+    if isinstance(layer, BatchNormalization):
+        layer.trainable = False
+
+for layer in model.layers:
+    if isinstance(layer, BatchNormalization):
+        layer.trainable = False
 
 # 2. Recompile Model with a very low learning rate
 model.compile(
@@ -383,7 +375,8 @@ early_stop = EarlyStopping(
 
 checkpoint = ModelCheckpoint(
     filepath=os.path.join(run_dir, 'best_model.h5'),
-    monitor='val_accuracy',
+    monitor='val_loss',
+    mode='min',
     save_best_only=True
 )
 
@@ -524,35 +517,29 @@ plt.close()
 # -----------------------------
 # 4.1 TOP-10 CONFUSION MATRIX
 # -----------------------------
-class_counts = np.bincount(y_true)
-top_classes_idx = np.argsort(class_counts)[-10:]
+if num_classes > 10:
+    class_counts = np.bincount(y_true)
+    top_classes_idx = np.argsort(class_counts)[-10:]
+    cm_top = cm[np.ix_(top_classes_idx, top_classes_idx)]
+    classes_top = [classes[i] for i in top_classes_idx]
+    cm_top_norm = cm_normalized[np.ix_(top_classes_idx, top_classes_idx)]
 
-cm_top = cm[np.ix_(top_classes_idx, top_classes_idx)]
-classes_top = [classes[i] for i in top_classes_idx]
-
-# IMPORTANT FIX: Re-use the global normalization values so percentages stay globally accurate
-cm_top_norm = cm_normalized[np.ix_(top_classes_idx, top_classes_idx)]
-
-plt.figure(figsize=(10, 8))
-plt.imshow(cm_top_norm, cmap='Blues')
-plt.title("Top-10 Classes Confusion Matrix")
-plt.colorbar()
-
-tick_marks_top = np.arange(len(classes_top))
-plt.xticks(tick_marks_top, classes_top, rotation=45, ha='right')
-plt.yticks(tick_marks_top, classes_top)
-
-# Add readable values
-for i in range(cm_top.shape[0]):
-    for j in range(cm_top.shape[1]):
-        plt.text(j, i, f"{cm_top_norm[i, j]*100:.1f}%",
-                 ha="center", va="center",
-                 color="white" if cm_top_norm[i, j] > 0.5 else "black",
-                 fontsize=8)
-
-plt.tight_layout()
-plt.savefig(os.path.join(report_graphs_dir, "confusion_matrix_top10.png"))
-plt.close()
+    plt.figure(figsize=(10, 8))
+    plt.imshow(cm_top_norm, cmap='Blues')
+    plt.title("Top-10 Classes Confusion Matrix")
+    plt.colorbar()
+    tick_marks_top = np.arange(len(classes_top))
+    plt.xticks(tick_marks_top, classes_top, rotation=45, ha='right')
+    plt.yticks(tick_marks_top, classes_top)
+    for i in range(cm_top.shape[0]):
+        for j in range(cm_top.shape[1]):
+            plt.text(j, i, f"{cm_top_norm[i, j]*100:.1f}%",
+                     ha="center", va="center",
+                     color="white" if cm_top_norm[i, j] > 0.5 else "black",
+                     fontsize=8)
+    plt.tight_layout()
+    plt.savefig(os.path.join(report_graphs_dir, "confusion_matrix_top10.png"))
+    plt.close()
 
 # -----------------------------
 # 4.2 CLASS-WISE ACCURACY TABLE
@@ -665,7 +652,8 @@ sample_imgs = all_test_images[:5]
 
 for i, img_path in enumerate(sample_imgs):
     img = load_img(img_path, target_size=img_size)
-    img_array = img_to_array(img) / 255.0
+    img_array = img_to_array(img)
+    img_array = tf.keras.applications.mobilenet_v2.preprocess_input(img_array)
     img_array = np.expand_dims(img_array, axis=0)
 
     pred_probs = model.predict(img_array)[0]
@@ -694,14 +682,14 @@ def predict_image(image):
     Takes a cv2 image array as input and predicts the disease.
     Returns a formatted JSON-ready dictionary.
     """
-    img = cv2.resize(image, (160, 160))
-    img = img / 255.0
+    img = cv2.resize(image, (224, 224))
+    img = tf.keras.applications.mobilenet_v2.preprocess_input(img)
     img = np.expand_dims(img, axis=0)
 
     probs = model.predict(img)[0]
     idx = np.argmax(probs)
     class_label = classes[idx]
-    confidence = min(float(np.max(probs)), 0.99)
+    confidence = float(np.max(probs))
 
     # Parse API format details
     parts = class_label.split("___")

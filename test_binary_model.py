@@ -15,8 +15,8 @@ import tensorflow as tf
 # ──────────────────────────────────────────────────────────────
 MODEL_PATH   = "binary_model.h5"          # Path to your trained binary model
 DATASET_PATH = "C:/Desktop/minor project/dataset_binary"  # Healthy & Diseased folders
-IMG_SIZE     = (160, 160)                 # Must match training size
-NUM_IMAGES   = 9                          # How many random images to test
+IMG_SIZE     = (224, 224)                 # Must match training size
+NUM_IMAGES   = 6                          # How many random images to test
 
 # ──────────────────────────────────────────────────────────────
 # STEP 1: Load the trained model
@@ -62,7 +62,8 @@ for i, (img_path, true_label) in enumerate(selected):
         # Open and preprocess image (same as training)
         img = Image.open(img_path).convert("RGB")
         img_resized = img.resize(IMG_SIZE)
-        img_array = np.array(img_resized) / 255.0          # Normalize
+        img_array = np.array(img_resized)
+        img_array = tf.keras.applications.mobilenet_v2.preprocess_input(img_array)
         img_batch = np.expand_dims(img_array, axis=0)      # Add batch dim
 
         # Get prediction (sigmoid output: 0=Diseased, 1=Healthy)
